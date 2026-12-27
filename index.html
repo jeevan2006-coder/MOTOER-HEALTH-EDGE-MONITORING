@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MotorGuard — Induction Motor Condition Monitor</title>
+
+  <!-- Chart.js & MQTT.js CDNs -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.4/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --panel-alt: #162033;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --blue: #38bdf8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 18px;
+    }
+
+    .container { max-width: 1400px; margin: 0 auto; }
+
+    /* Header */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 20px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 14px;
+    }
+
+    .brand h1 {
+      font-size: 1.35rem;
+      letter-spacing: 0.4px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand p { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+
+    .conn-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--amber);
+    }
+
+    .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.err { background: var(--red); }
+
+    /* Status Alert Banner */
+    .alert-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 18px;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      border: 1px solid var(--green);
+      background: rgba(16, 185, 129, 0.12);
+      color: #a7f3d0;
+    }
+
+    .alert-banner.warning {
+      border-color: var(--amber);
+      background: rgba(245, 158, 11, 0.14);
+      color: #fde68a;
+    }
+
+    .alert-banner.critical {
+      border-color: var(--red);
+      background: rgba(239, 68, 68, 0.16);
+      color: #fecaca;
+    }
+
+    /* Controls (Mode Switcher + Topic Config) */
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 12px 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .btn-group { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    button {
+      cursor: pointer;
+      padding: 6px 12px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--text);
+      transition: 0.15s ease;
+    }
+
+    button:hover { border-color: var(--blue); }
+    button.active { background: var(--blue); color: #082f49; border-color: var(--blue); }
+
+    .topic-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+    .topic-form input {
+      background: #0b1120;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: 7px;
+      font-size: 0.8rem;
+      min-width: 240px;
+    }
+
+    /* KPI Ribbon */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .kpi-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+
+    .kpi-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .kpi-value { font-size: 1.55rem; font-weight: 700; margin: 4px 0 2px; }
+    .kpi-sub { font-size: 0.75rem; color: var(--muted); }
+
+    .kpi-card.ok { border-left: 3px solid var(--green); }
+    .kpi-card.warn { border-left: 3px solid var(--amber); }
+    .kpi-card.bad { border-left: 3px solid var(--red); }
+
+    /* Charts Grid */
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+    }
+
+    @media (max-width: 960px) {
+      .charts-grid { grid-template-columns: 1fr; }
+    }
+
+    .chart-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    .chart-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .chart-header h2 { font-size: 0.95rem; font-weight: 600; }
+    .chart-header span { font-size: 0.75rem; color: var(--muted); }
+
+    .chart-wrap { position: relative; height: 245px; }
+
+    /* Footer */
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.78rem;
+      margin-top: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>MotorGuard</h1>
+        <p>Tri-Modal Induction Motor Condition Monitoring • ESP32 + HiveMQ MQTT</p>
+      </div>
+      <div class="conn-bar">
+        <div class="status-pill"><span id="connDot" class="dot"></span><span id="connText">Connecting...</span></div>
+        <div class="status-pill">Last Packet: <span id="lastPacket">--</span></div>
+      </div>
+    </header>
+
+    <div id="alertBanner" class="alert-banner">
+      <span id="alertTitle">NOMINAL — Waiting for live ESP32 telemetry...</span>
+      <span id="alertDetail">Health: 100%</span>
+    </div>
+
+    <div class="controls">
+      <div class="btn-group">
+        <button id="btnLive" class="active" onclick="setMode('live')">Live MQTT</button>
+        <button id="btnHealthy" onclick="setMode('healthy')">Sim: Healthy</button>
+        <button id="btnBRB" onclick="setMode('brb')">Sim: Broken Rotor Bar</button>
+        <button id="btnBearing" onclick="setMode('bearing')">Sim: Bearing Spalling</button>
+        <button id="btnThermal" onclick="setMode('thermal')">Sim: Thermal Overload</button>
+        <button id="btnCritical" onclick="setMode('critical')">Sim: Multi-Fault Critical</button>
+      </div>
+
+      <div class="topic-form">
+        <input id="topicInput" type="text" value="motorguard/hn_motor_01/telemetry" />
+        <button onclick="reconnectMQTT()">Reconnect</button>
+      </div>
+    </div>
+
+    <!-- KPI Ribbon -->
+    <div class="kpi-grid">
+      <div id="cardHealth" class="kpi-card ok">
+        <div class="kpi-label">Asset Health Score</div>
+        <div id="valHealth" class="kpi-value">100%</div>
+        <div id="subHealth" class="kpi-sub">Status: NOMINAL</div>
+      </div>
+      <div id="cardCurrent" class="kpi-card ok">
+        <div class="kpi-label">RMS Phase Current</div>
+        <div id="valCurrent" class="kpi-value">-- A</div>
+        <div class="kpi-sub">SCT-013-000 (100A/1V)</div>
+      </div>
+      <div id="cardBRB" class="kpi-card ok">
+        <div class="kpi-label">BRB Sideband Ratio</div>
+        <div id="valBRB" class="kpi-value">-- dB</div>
+        <div class="kpi-sub">Alert if &gt; -38.0 dB</div>
+      </div>
+      <div id="cardKurt" class="kpi-card ok">
+        <div class="kpi-label">Impulse Kurtosis</div>
+        <div id="valKurt" class="kpi-value">--</div>
+        <div class="kpi-sub">Alert if &gt; 4.5 (Normal ~3.0)</div>
+      </div>
+      <div id="cardVib" class="kpi-card ok">
+        <div class="kpi-label">Vibration Z-RMS</div>
+        <div id="valVib" class="kpi-value">-- m/s²</div>
+        <div class="kpi-sub">Alert if &gt; 4.5 m/s²</div>
+      </div>
+      <div id="cardTemp" class="kpi-card ok">
+        <div class="kpi-label">Stator Temperature</div>
+        <div id="valTemp" class="kpi-value">-- °C</div>
+        <div id="subTemp" class="kpi-sub">Alert if &gt; 75.0 °C • Drift: -- °C/min</div>
+      </div>
+    </div>
+
+    <!-- 4 Diagnostic Charts -->
+    <div class="charts-grid">
+      <div class="chart-card">
+        <div class="chart-header">
+          <h2>MCSA Current FFT Spectrum</h2>
+          <span>0 – 100 Hz (2 Hz bin step)</span>
+        </div>
+        <div class="chart-wrap"><canvas id="fftChart"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h2>Vibration Z-Axis Waveform</h2>
+          <span>32-Sample Centered Acceleration (m/s²)</span>
+        </div>
+        <div class="chart-wrap"><canvas id="vibChart"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h2>Impulse Kurtosis Trend</h2>
+          <span>Threshold: 4.5 (Bearing Spalling)</span>
+        </div>
+        <div class="chart-wrap"><canvas id="kurtChart"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h2>Stator Temperature Trend</h2>
+          <span>Threshold: 75.0 °C (Thermal Overload)</span>
+        </div>
+        <div class="chart-wrap"><canvas id="tempChart"></canvas></div>
+      </div>
+    </div>
+
+    <footer>
+      Broker: <code>wss://broker.hivemq.com:8884/mqtt</code> • Expected JSON keys: <code>fund_amp</code>, <code>brb_ratio</code>, <code>vib_rms</code>, <code>kurtosis</code>, <code>temp</code>, <code>fft_bins</code>, <code>vib_wave</code>
+    </footer>
+  </div>
+
+  <script>
+    // ---------------- CONFIG ----------------
+    const BROKER_URL = "wss://broker.hivemq.com:8884/mqtt";
+    const MAX_HISTORY = 30;
+
+    let mqttClient = null;
+    let currentTopic = document.getElementById("topicInput").value.trim();
+    let mode = "live";
+    let simTimer = null;
+
+    const historyLabels = [];
+    const tempHistory = [];
+    const kurtHistory = [];
+    let prevTemp = null;
+    let prevTempTime = null;
+
+    const fftLabels = Array.from({ length: 51 }, (_, i) => i * 2); // 0..100 Hz
+    const vibLabels = Array.from({ length: 32 }, (_, i) => i + 1);
+
+    // ---------------- CHARTS ----------------
+    Chart.defaults.color = "#94a3b8";
+    Chart.defaults.borderColor = "#1e293b";
+
+    const fftChart = new Chart(document.getElementById("fftChart"), {
+      type: "line",
+      data: {
+        labels: fftLabels,
+        datasets: [{
+          label: "Magnitude (dBV)",
+          data: new Array(51).fill(-85),
+          borderColor: "#38bdf8",
+          backgroundColor: "rgba(56, 189, 248, 0.14)",
+          borderWidth: 2,
+          pointRadius: 0,
+          fill: true,
+          tension: 0.2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          x: { title: { display: true, text: "Frequency (Hz)" } },
+          y: { min: -90, max: 5, title: { display: true, text: "dBV" } }
+        }
+      }
+    });
+
+    const vibChart = new Chart(document.getElementById("vibChart"), {
+      type: "line",
+      data: {
+        labels: vibLabels,
+        datasets: [{
+          label: "Accel Z (m/s²)",
+          data: new Array(32).fill(0),
+          borderColor: "#10b981",
+          backgroundColor: "rgba(16, 185, 129, 0.12)",
+          borderWidth: 2,
+          pointRadius: 1,
+          fill: true,
+          tension: 0.15
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          x: { title: { display: true, text: "Sample" } },
+          y: { suggestedMin: -6, suggestedMax: 6, title: { display: true, text: "m/s²" } }
+        }
+      }
+    });
+
+    const kurtChart = new Chart(document.getElementById("kurtChart"), {
+      type: "line",
+      data: {
+        labels: historyLabels,
+        datasets: [
+          {
+            label: "Kurtosis",
+            data: kurtHistory,
+            borderColor: "#a78bfa",
+            backgroundColor: "rgba(167, 139, 250, 0.12)",
+            borderWidth: 2,
+            pointRadius: 2,
+            fill: true,
+            tension: 0.2
+          },
+          {
+            label: "Alert Limit (4.5)",
+            data: [],
+            borderColor: "#ef4444",
+            borderDash: [6, 5],
+            borderWidth: 1.5,
+            pointRadius: 0
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          y: { suggestedMin: 1, suggestedMax: 8, title: { display: true, text: "Kurtosis" } }
+        }
+      }
+    });
+
+    const tempChart = new Chart(document.getElementById("tempChart"), {
+      type: "line",
+      data: {
+        labels: historyLabels,
+        datasets: [
+          {
+            label: "Stator Temp (°C)",
+            data: tempHistory,
+            borderColor: "#f59e0b",
+            backgroundColor: "rgba(245, 158, 11, 0.12)",
+            borderWidth: 2,
+            pointRadius: 2,
+            fill: true,
+            tension: 0.2
+          },
+          {
+            label: "Alert Limit (75°C)",
+            data: [],
+            borderColor: "#ef4444",
+            borderDash: [6, 5],
+            borderWidth: 1.5,
+            pointRadius: 0
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          y: { suggestedMin: 20, suggestedMax: 95, title: { display: true, text: "°C" } }
+        }
+      }
+    });
+
+    // ---------------- UI UPDATE & ALERT ENGINE ----------------
+    function updateDashboard(data) {
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString();
+
+      const current = Number(data.fund_amp ?? 0);
+      const brb = Number(data.brb_ratio ?? -60);
+      const vibRms = Number(data.vib_rms ?? 0);
+      const kurt = Number(data.kurtosis ?? 3.0);
+      const temp = Number(data.temp ?? 25.0);
+
+      // Compute thermal drift rate (°C/min)
+      let driftText = "0.0 °C/min";
+      if (prevTemp !== null && prevTempTime !== null) {
+        const dtMin = (now - prevTempTime) / 60000;
+        if (dtMin > 0.01) {
+          const drift = (temp - prevTemp) / dtMin;
+          driftText = `${drift >= 0 ? "+" : ""}${drift.toFixed(1)} °C/min`;
+        }
+      }
+      prevTemp = temp;
+      prevTempTime = now;
+
+      // Fault Evaluation (matches MotorGuard thresholds)
+      let health = 100;
+      const faults = [];
+
+      const brbFault = brb > -38.0;
+      const bearingFault = kurt > 4.5 || vibRms > 4.5;
+      const thermalFault = temp > 75.0;
+
+      if (brbFault) { health -= 35; faults.push("Broken Rotor Bar Sidebands"); }
+      if (bearingFault) { health -= 35; faults.push("Bearing Raceway Spalling / Impact"); }
+      if (thermalFault) { health -= 30; faults.push("Stator Thermal Overload (>75°C)"); }
+      if (health < 0) health = 0;
+
+      let status = "NOMINAL";
+      const banner = document.getElementById("alertBanner");
+      banner.className = "alert-banner";
+
+      if (health < 50) {
+        status = "CRITICAL";
+        banner.classList.add("critical");
+        document.getElementById("alertTitle").textContent = "CRITICAL FAULT DETECTED — " + faults.join(" | ");
+      } else if (faults.length > 0) {
+        status = "WARNING";
+        banner.classList.add("warning");
+        document.getElementById("alertTitle").textContent = "EARLY FAULT WARNING — " + faults.join(" | ");
+      } else {
+        document.getElementById("alertTitle").textContent = "NOMINAL — All motor parameters within safe operating limits";
+      }
+      document.getElementById("alertDetail").textContent = `Health: ${health}%`;
+
+      // Update KPI values & card colors
+      document.getElementById("lastPacket").textContent = timeStr;
+      document.getElementById("valHealth").textContent = `${health}%`;
+      document.getElementById("subHealth").textContent = `Status: ${status}`;
+      document.getElementById("cardHealth").className = `kpi-card ${health < 50 ? "bad" : health < 100 ? "warn" : "ok"}`;
+
+      document.getElementById("valCurrent").textContent = `${current.toFixed(2)} A`;
+      document.getElementById("valBRB").textContent = `${brb.toFixed(1)} dB`;
+      document.getElementById("cardBRB").className = `kpi-card ${brbFault ? "bad" : "ok"}`;
+
+      document.getElementById("valKurt").textContent = kurt.toFixed(2);
+      document.getElementById("cardKurt").className = `kpi-card ${kurt > 4.5 ? "bad" : "ok"}`;
+
+      document.getElementById("valVib").textContent = `${vibRms.toFixed(2)} m/s²`;
+      document.getElementById("cardVib").className = `kpi-card ${vibRms > 4.5 ? "bad" : "ok"}`;
+
+      document.getElementById("valTemp").textContent = `${temp.toFixed(1)} °C`;
+      document.getElementById("subTemp").textContent = `Alert if > 75.0 °C • Drift: ${driftText}`;
+      document.getElementById("cardTemp").className = `kpi-card ${thermalFault ? "bad" : "ok"}`;
+
+      // Update FFT chart
+      if (Array.isArray(data.fft_bins) && data.fft_bins.length > 0) {
+        fftChart.data.datasets[0].data = data.fft_bins;
+        fftChart.data.datasets[0].borderColor = brbFault ? "#ef4444" : "#38bdf8";
+        fftChart.update("none");
+      }
+
+      // Update Vibration waveform chart
+      if (Array.isArray(data.vib_wave) && data.vib_wave.length > 0) {
+        vibChart.data.datasets[0].data = data.vib_wave;
+        vibChart.data.datasets[0].borderColor = bearingFault ? "#ef4444" : "#10b981";
+        vibChart.data.datasets[0].backgroundColor = bearingFault
+          ? "rgba(239, 68, 68, 0.16)"
+          : "rgba(16, 185, 129, 0.12)";
+        vibChart.update("none");
+      }
+
+      // Push rolling history for Kurtosis & Temperature
+      historyLabels.push(timeStr);
+      kurtHistory.push(kurt);
+      tempHistory.push(temp);
+      if (historyLabels.length > MAX_HISTORY) {
+        historyLabels.shift();
+        kurtHistory.shift();
+        tempHistory.shift();
+      }
+
+      kurtChart.data.labels = historyLabels;
+      kurtChart.data.datasets[0].data = kurtHistory;
+      kurtChart.data.datasets[1].data = new Array(historyLabels.length).fill(4.5);
+      kurtChart.update("none");
+
+      tempChart.data.labels = historyLabels;
+      tempChart.data.datasets[0].data = tempHistory;
+      tempChart.data.datasets[1].data = new Array(historyLabels.length).fill(75.0);
+      tempChart.update("none");
+    }
+
+    // ---------------- MQTT CONNECTION ----------------
+    function setConnStatus(state, text) {
+      const dot = document.getElementById("connDot");
+      dot.className = "dot " + (state === "live" ? "live" : state === "err" ? "err" : "");
+      document.getElementById("connText").textContent = text;
+    }
+
+    function connectMQTT() {
+      if (mqttClient) {
+        mqttClient.end(true);
+      }
+      currentTopic = document.getElementById("topicInput").value.trim();
+      setConnStatus("wait", "Connecting...");
+
+      const clientId = "MG-Web-" + Math.random().toString(16).slice(2, 10);
+      mqttClient = mqtt.connect(BROKER_URL, {
+        clientId,
+        clean: true,
+        connectTimeout: 8000,
+        reconnectPeriod: 3000
+      });
+
+      mqttClient.on("connect", () => {
+        setConnStatus("live", "MQTT Connected");
+        mqttClient.subscribe(currentTopic, (err) => {
+          if (err) {
+            setConnStatus("err", "Subscribe Error");
+          } else {
+            setConnStatus("live", "Subscribed • Live");
+          }
+        });
+      });
+
+      mqttClient.on("message", (topic, message) => {
+        if (mode !== "live") return;
+        try {
+          const payload = JSON.parse(message.toString());
+          updateDashboard(payload);
+        } catch (e) {
+          console.error("Invalid JSON received:", e);
+        }
+      });
+
+      mqttClient.on("reconnect", () => setConnStatus("wait", "Reconnecting..."));
+      mqttClient.on("error", () => setConnStatus("err", "Broker Error"));
+      mqttClient.on("close", () => setConnStatus("err", "Disconnected"));
+    }
+
+    function reconnectMQTT() {
+      setMode("live");
+      connectMQTT();
+    }
+
+    // ---------------- SIMULATION MODES ----------------
+    function generateSimPayload(scenario) {
+      const fft = Array.from({ length: 51 }, (_, i) => {
+        const f = i * 2;
+        let db = -72 + (Math.random() * 5 - 2.5);
+        if (f === 50) db = -8 + (Math.random() * 1.5);
+        if (f === 48 || f === 52) db = -28 + (Math.random() * 2);
+        if ((scenario === "brb" || scenario === "critical") && (f === 46 || f === 54)) {
+          db = -32 + (Math.random() * 2);
+        }
+        return Math.round(db);
+      });
+
+      const isBearing = scenario === "bearing" || scenario === "critical";
+      const isBRB = scenario === "brb" || scenario === "critical";
+      const isThermal = scenario === "thermal" || scenario === "critical";
+
+      const wave = Array.from({ length: 32 }, (_, i) => {
+        let v = Math.sin(i * 0.7) * (isBearing ? 2.2 : 0.4) + (Math.random() - 0.5) * 0.4;
+        if (isBearing && (i === 7 || i === 19 || i === 27)) v += (Math.random() > 0.5 ? 6.5 : -6.5);
+        return Number(v.toFixed(2));
+      });
+
+      return {
+        fund_amp: Number((12.4 + Math.random() * 0.6).toFixed(2)),
+        brb_ratio: Number((isBRB ? -29.5 : -46.2) + (Math.random() * 2 - 1)),
+        vib_rms: Number((isBearing ? 5.6 : 0.42) + Math.random() * 0.3),
+        kurtosis: Number((isBearing ? 6.4 : 2.95) + Math.random() * 0.4),
+        temp: Number((isThermal ? 82.4 : 41.2) + Math.random() * 1.2),
+        fft_bins: fft,
+        vib_wave: wave
+      };
+    }
+
+    function setMode(newMode) {
+      mode = newMode;
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+      }
+
+      document.querySelectorAll(".btn-group button").forEach((b) => b.classList.remove("active"));
+      const map = {
+        live: "btnLive",
+        healthy: "btnHealthy",
+        brb: "btnBRB",
+        bearing: "btnBearing",
+        thermal: "btnThermal",
+        critical: "btnCritical"
+      };
+      document.getElementById(map[newMode]).classList.add("active");
+
+      if (newMode !== "live") {
+        updateDashboard(generateSimPayload(newMode));
+        simTimer = setInterval(() => updateDashboard(generateSimPayload(newMode)), 1000);
+      }
+    }
+
+    // Boot
+    connectMQTT();
+  </script>
+</body>
+</html>
